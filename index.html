@@ -2,83 +2,148 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>Tilt Ball</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Drop, little ball</title>
 <style>
-html,body{margin:0;height:100%;overflow:hidden;background:#faf7ef;color:#161412;font-family:"Bradley Hand","Segoe Print",cursive}
+html,body{margin:0;height:100%;overflow:hidden;background:#faf7ef;color:#161412;font-family:"Bradley Hand","Segoe Print",cursive;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 canvas{display:block;touch-action:none}
-#msg{position:fixed;left:0;right:0;top:calc(env(safe-area-inset-top) + 24px);text-align:center;font-size:20px;pointer-events:none}
-#go{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 28px);transform:translateX(-50%) rotate(-1deg);font:20px inherit;font-family:inherit;background:#faf7ef;color:#161412;border:2.5px solid #161412;border-radius:48% 52% 45% 55%/55% 45% 55% 45%;padding:12px 28px}
+#card{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:24px;background:#faf7efe6;font-size:20px}
+#card[hidden]{display:none}
+h1{margin:0;font-size:34px}p{margin:0;white-space:pre-line}
+button{font-family:inherit;font-size:22px;background:#faf7ef;color:#161412;border:2.5px solid #161412;border-radius:48% 52% 45% 55%/55% 45% 55% 45%;padding:12px 34px}
+#reset{font-size:15px;border:0;text-decoration:underline;padding:6px}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="msg">here is a ball.</div>
-<button id="go">tilt me</button>
+<div id="card">
+  <h1 id="title">drop, little ball.</h1>
+  <p id="text">tilt to find the gaps.
+don't let the ceiling get you.</p>
+  <button id="go">play</button>
+  <p id="best"></p>
+  <button id="reset">forget my scores</button>
+</div>
 <script>
-const c=document.getElementById('c'),x=c.getContext('2d'),msg=document.getElementById('msg'),go=document.getElementById('go');
-let W,H,R,b,tx=0,ty=0,base=null,drag=null,seed=1,last=performance.now(),boil=0,heard=false,listening=false;
+const $=id=>document.getElementById(id),c=$('c'),x=c.getContext('2d');
+let W,H,R,GAP,SPACE,b,ledges=[],score=0,state='idle',tilt=0,touch=0,key=0,listening=false,seed=1,boil=0,last=performance.now(),audio;
+
+// scores
+const day=()=>new Date().toLocaleDateString('en-CA');
+function load(){
+  let s={};try{s=JSON.parse(localStorage.getItem('dropBall'))||{}}catch(e){}
+  const d=day();
+  if(s.day!==d){s.day=d;s.today=0}
+  if(s.month!==d.slice(0,7)){s.month=d.slice(0,7);s.monthBest=0}
+  return{today:0,monthBest:0,all:0,...s};
+}
+function save(s){try{localStorage.setItem('dropBall',JSON.stringify(s))}catch(e){}}
+function showBest(){const s=load();$('best').textContent=`today ${s.today} · month ${s.monthBest} · ever ${s.all}`}
+
 function size(){
-  const d=devicePixelRatio||1;W=innerWidth;H=innerHeight;c.width=W*d;c.height=H*d;c.style.width=W+'px';c.style.height=H+'px';x.setTransform(d,0,0,d,0,0);
-  R=Math.min(W,H)*.13;b=b||{x:W/2,y:H/2,vx:0,vy:0,a:0};base=null;
+  const d=devicePixelRatio||1,ow=W,oh=H;W=innerWidth;H=innerHeight;c.width=W*d;c.height=H*d;c.style.width=W+'px';c.style.height=H+'px';x.setTransform(d,0,0,d,0,0);
+  R=Math.max(11,Math.min(W,H)*.045);GAP=R*3.6;SPACE=R*7;
+  if(ow){const sx=W/ow,sy=H/oh;b.x*=sx;b.y*=sy;ledges.forEach(l=>{l.y*=sy;l.gap*=sx;if(l.star!==null)l.star*=sx})}
 }
-addEventListener('resize',size);size();
+function ledge(y){
+  const gap=R+Math.random()*(W-GAP-2*R);
+  return{y,gap,passed:false,star:Math.random()<.4?R*1.5+Math.random()*(W-R*3):null};
+}
+function reset(){
+  b={x:W/2,y:H*.3,vx:0,vy:0,a:0};score=0;ledges=[];
+  for(let y=H*.55;y<H+SPACE;y+=SPACE)ledges.push(ledge(y));
+}
 
+// controls
 function onTilt(e){
-  if(e.beta===null||e.gamma===null)return;
-  heard=true;
-  const o=(screen.orientation?screen.orientation.angle:window.orientation||0),g=e.gamma,t=e.beta;
-  const p=(o===90)?[t,-g]:(o===270||o===-90)?[-t,g]:(o===180)?[-g,-t]:[g,t];
-  if(!base)base=p;               // the way you hold it now = level
-  const clamp=v=>Math.max(-1,Math.min(1,v/30));
-  tx=clamp(p[0]-base[0]);ty=clamp(p[1]-base[1]);
+  if(e.gamma===null||e.beta===null)return;
+  const o=screen.orientation?screen.orientation.angle:(window.orientation||0);
+  const v=o===90?e.beta:(o===270||o===-90)?-e.beta:o===180?-e.gamma:e.gamma;
+  tilt=Math.max(-1,Math.min(1,v/20));
 }
-go.onclick=async()=>{
-  base=null;
-  if(listening)return;
+async function askTilt(){
+  if(listening||!window.DeviceOrientationEvent)return;
   try{
-    if(!window.DeviceOrientationEvent)throw 0;
-    if(typeof DeviceOrientationEvent.requestPermission==='function'&&await DeviceOrientationEvent.requestPermission()!=='granted')throw 0;
+    if(typeof DeviceOrientationEvent.requestPermission==='function'&&await DeviceOrientationEvent.requestPermission()!=='granted')return;
     addEventListener('deviceorientation',onTilt);listening=true;
-    msg.textContent='now tip the world a little.';go.textContent='level';
-    setTimeout(()=>{if(!heard)msg.textContent='no tilt here. push me with a finger.'},1500);
-  }catch(e){msg.textContent='no tilt allowed. push me with a finger.'}
+  }catch(e){}
+}
+c.onpointerdown=c.onpointermove=e=>{if(e.type==='pointerdown')c.setPointerCapture(e.pointerId);if(e.buttons)touch=e.clientX<W/2?-1:1};
+c.onpointerup=c.onpointercancel=()=>touch=0;
+addEventListener('keydown',e=>{if(e.key==='ArrowLeft')key=-1;if(e.key==='ArrowRight')key=1});
+addEventListener('keyup',e=>{if(e.key.startsWith('Arrow'))key=0});
+
+function blip(){
+  if(!audio)return;
+  const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime;
+  o.frequency.setValueAtTime(660,t);o.frequency.setValueAtTime(990,t+.07);
+  g.gain.setValueAtTime(.12,t);g.gain.exponentialRampToValueAtTime(.001,t+.2);
+  o.connect(g).connect(audio.destination);o.start(t);o.stop(t+.2);
+}
+$('go').onclick=async()=>{
+  try{audio=audio||new(window.AudioContext||window.webkitAudioContext)();audio.resume()}catch(e){}
+  await askTilt();
+  reset();touch=key=0;state='play';$('card').hidden=true;
 };
+$('reset').onclick=()=>{try{localStorage.removeItem('dropBall')}catch(e){}showBest()};
+function over(){
+  state='over';
+  const s=load(),record=score>s.all;
+  s.today=Math.max(s.today,score);s.monthBest=Math.max(s.monthBest,score);s.all=Math.max(s.all,score);save(s);
+  $('title').textContent=record?'a new best!':'bonk.';
+  $('text').textContent='you scored '+score+'.';
+  $('go').textContent='again';showBest();
+  setTimeout(()=>{if(state==='over')$('card').hidden=false},350);
+}
 
-c.onpointerdown=e=>{drag={x:e.clientX,y:e.clientY};c.setPointerCapture(e.pointerId)};
-c.onpointermove=e=>{if(!drag)return;b.vx+=(e.clientX-drag.x)*8;b.vy+=(e.clientY-drag.y)*8;drag={x:e.clientX,y:e.clientY}};
-c.onpointerup=c.onpointercancel=()=>drag=null;
+function update(dt){
+  const rise=Math.min(H*.34,H*.11+score*H*.0025),steer=key||touch||tilt;
+  b.vx+=(steer*W*1.5-b.vx)*Math.min(1,dt*10);
+  b.x=Math.max(R,Math.min(W-R,b.x+b.vx*dt));
+  b.a+=b.vx*dt/R;
+  const before=b.y+R;
+  b.vy=Math.min(b.vy+H*2.2*dt,H*.9);b.y+=b.vy*dt;
+  for(const l of ledges){
+    const old=l.y;l.y-=rise*dt;
+    const solid=b.x<l.gap+R*.4||b.x>l.gap+GAP-R*.4;
+    if(solid&&before<=old+1&&b.y+R>=l.y){b.y=l.y-R;b.vy=-rise}
+    if(!l.passed&&b.y-R>l.y){l.passed=true;score++}
+    if(l.star!==null&&Math.hypot(b.x-l.star,b.y-(l.y-R*1.4))<R*2){l.star=null;score+=5;blip()}
+  }
+  if(b.y>H-R){b.y=H-R;b.vy=0}
+  ledges=ledges.filter(l=>l.y>-R);
+  while(ledges[ledges.length-1].y<H)ledges.push(ledge(ledges[ledges.length-1].y+SPACE));
+  if(b.y-R<=0)over();
+}
 
-// shaky pen: same seed = same wobble
+// shaky pen
 const rnd=n=>{const s=Math.sin(n*127.1+seed*311.7)*43758.5453;return s-Math.floor(s)-.5};
 function ink(pts,w){
   x.lineWidth=w;x.beginPath();
   pts.forEach((p,i)=>{const px=p[0]+rnd(i)*1.8,py=p[1]+rnd(i+99)*1.8;i?x.lineTo(px,py):x.moveTo(px,py)});
   x.stroke();
 }
+const line=(a,z,y)=>{if(z-a>2)ink(Array.from({length:9},(_,i)=>[a+(z-a)*i/8,y]),2.5)};
 function draw(){
-  x.clearRect(0,0,W,H);x.strokeStyle='#161412';x.lineCap=x.lineJoin='round';
-  ink(Array.from({length:21},(_,i)=>[b.x-R+i*R/10,b.y+R+7]),1.2);   // a bit of ground
+  x.clearRect(0,0,W,H);x.strokeStyle=x.fillStyle='#161412';x.lineCap=x.lineJoin='round';
+  ink(Array.from({length:25},(_,i)=>[W*i/24,i%2?2:12]),1.5);  // the spiky ceiling
+  for(const l of ledges){
+    line(0,l.gap,l.y);line(l.gap+GAP,W,l.y);
+    if(l.star!==null)ink(Array.from({length:11},(_,i)=>{const a=i/10*Math.PI*2-Math.PI/2,r=i%2?R*.3:R*.7;return[l.star+Math.cos(a)*r,l.y-R*1.4+Math.sin(a)*r]}),1.8);
+  }
   x.save();x.translate(b.x,b.y);x.rotate(b.a);
-  // outline, drawn not quite closed, like a hurried pen
-  ink(Array.from({length:68},(_,i)=>{const a=i/64*Math.PI*2,r=R*(1+.025*Math.sin(a*3)+(i>63?.05:0));return[Math.cos(a)*r,Math.sin(a)*r]}),3);
-  // scribble patch so you can see it roll
-  ink(Array.from({length:12},(_,i)=>[-R*.55+i*R*.045+(i%2)*R*.12,-R*.15-(i%2)*R*.35]),1.4);
+  ink(Array.from({length:44},(_,i)=>{const a=i/40*Math.PI*2,r=R*(1+.025*Math.sin(a*3)+(i>39?.06:0));return[Math.cos(a)*r,Math.sin(a)*r]}),2.8);
+  ink(Array.from({length:10},(_,i)=>[-R*.55+i*R*.055+(i%2)*R*.12,-R*.1-(i%2)*R*.4]),1.3);
   x.restore();
+  x.font='24px "Bradley Hand","Segoe Print",cursive';x.textAlign='right';x.fillText(score,W-16,48);
 }
 function tick(now){
   const dt=Math.min((now-last)/1000,.033);last=now;
-  b.vx+=tx*1600*dt;b.vy+=ty*1600*dt;
-  const f=Math.exp(-1.2*dt);b.vx*=f;b.vy*=f;
-  const ox=b.x,oy=b.y;
-  b.x+=b.vx*dt;b.y+=b.vy*dt;
-  if(b.x<R||b.x>W-R){b.x=Math.max(R,Math.min(W-R,b.x));b.vx*=-.55}
-  if(b.y<R||b.y>H-R-9){b.y=Math.max(R,Math.min(H-R-9,b.y));b.vy*=-.55}
-  b.a+=((b.x-ox)+(b.y-oy)*.35)/R;
+  if(state==='play')update(dt);
   if(now-boil>160){boil=now;seed++}
   draw();requestAnimationFrame(tick);
 }
-requestAnimationFrame(tick);
+addEventListener('resize',size);size();reset();showBest();requestAnimationFrame(tick);
 </script>
 </body>
 </html>
